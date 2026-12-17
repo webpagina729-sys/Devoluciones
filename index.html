@@ -178,7 +178,7 @@ textarea{resize:vertical;min-height:90px}
         </label>
         <p style="margin:8px 0 0 30px"><a href="https://politicarevendedor.tuweb.workers.dev/" target="_blank" rel="noopener" style="color:#0066ff;font-weight:600;text-decoration:underline">Leer políticas de devoluciones</a></p>
 
-        <div id="turnstile-reclamo" class="cf-turnstile" data-sitekey="0x4AAAAAAEuP7UTtW1odDnHM" data-size="normal" data-execution="execute" data-callback="onTurnstileReclamoOk" style="margin-top:16px"></div>
+        <div id="turnstile-reclamo" class="cf-turnstile" data-sitekey="0x4AAAAAAEuP7UTtW1odDnHM" data-size="normal" data-execution="execute" data-callback="onTurnstileReclamoOk" data-error-callback="onTurnstileReclamoError" style="margin-top:16px"></div>
 
         <button type="submit" class="submit" id="btnEnviar">Enviar reclamo</button>
         <div class="msg" id="msg"></div>
@@ -198,55 +198,14 @@ textarea{resize:vertical;min-height:90px}
   </div>
 </div>
 
-<!-- ══════════ PANEL ADMIN ══════════ -->
-<div id="viewAdmin" class="hidden">
-  <section class="hero">
-    <div class="hero-inner">
-      <span class="badge">Interno</span>
-      <h1>Panel de reclamos</h1>
-      <p>Gestión de cambios y devoluciones de revendedores.</p>
-    </div>
-  </section>
-  <div class="wrap">
-    <div class="card" id="adminLogin">
-      <div class="section-title">Acceso administrador</div>
-      <div class="grid">
-        <div class="field"><label>Email</label><input type="email" id="admEmail" autocomplete="username"></div>
-        <div class="field"><label>Contraseña</label><input type="password" id="admPass" autocomplete="current-password"></div>
-      </div>
-      <button class="submit" id="btnLogin">Ingresar</button>
-      <div class="msg" id="admMsg"></div>
-    </div>
-
-    <div class="card hidden" id="adminPanel">
-      <div class="section-title">Filtros</div>
-      <div class="filters">
-        <input id="fCodigo" placeholder="Código de revendedor">
-        <input id="fPedido" placeholder="Número de pedido">
-        <select id="fEstado"><option value="">Todos los estados</option></select>
-        <button class="small-btn" id="btnFiltrar">Filtrar</button>
-      </div>
-      <div id="lista"></div>
-      <button class="ghost-btn" style="color:var(--black);border-color:var(--border);margin-top:10px" id="btnSalir">Cerrar sesión</button>
-    </div>
-  </div>
-</div>
-
-<script type="module">
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-
-const SUPABASE_URL = 'https://c--3ff60399-7579-4de3-bcb2-dba4a9417873-prod.lovable.cloud';
-const SUPABASE_KEY = 'sb_publishable_kya_1C_I1Tr76MRK7WFbOA_fYFSivYO';
+<script>
 const WORKER = 'https://datosderevendedor.tuweb.workers.dev';
 const CATEGORIAS = ['Perfumería','Belleza y Cuidado Personal','Lencería','Suplementos','Calzados importados','Bazar','Librería','Juguetería','Multishop'];
-const ESTADOS = ['Pendiente','En revisión','Información solicitada','Aprobado','Rechazado','Resuelto'];
 
-const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $ = (id) => document.getElementById(id);
 
 // ── Selects
 $('categoria').innerHTML = '<option value="">Seleccioná una categoría</option>' + CATEGORIAS.map(c => `<option>${c}</option>`).join('');
-$('fEstado').innerHTML = '<option value="">Todos los estados</option>' + ESTADOS.map(e => `<option>${e}</option>`).join('');
 $('fecha').max = new Date().toISOString().slice(0, 10);
 
 // ── Contadores
@@ -261,7 +220,7 @@ function contador(inputId, labelId, max) {
 contador('motivo', 'cMotivo', 150);
 contador('descripcion', 'cDesc', 1000);
 
-// ── Evidencias
+// ── Evidencias (hasta 5 imágenes, hasta 10MB cada una)
 let archivos = [];
 $('drop').addEventListener('click', () => $('files').click());
 $('files').addEventListener('change', (e) => {
@@ -290,6 +249,20 @@ function pintarThumbs() {
   });
 }
 
+// Convierte un File a { base64 (sin el prefijo data:...;base64,), contentType, nombre }
+function archivoABase64(f) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const resultado = reader.result; // "data:image/png;base64,AAAA..."
+      const base64 = resultado.slice(resultado.indexOf(',') + 1);
+      resolve({ base64, contentType: f.type, nombre: f.name });
+    };
+    reader.onerror = () => reject(new Error('No pudimos leer una de las imágenes.'));
+    reader.readAsDataURL(f);
+  });
+}
+
 // ── Mensajes
 function error(t) { const m = $('msg'); m.className = 'msg err'; m.textContent = t; m.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
 function limpiar() { $('msg').className = 'msg'; $('msg').textContent = ''; }
@@ -311,6 +284,14 @@ renderProductos();
 // ── Turnstile
 let resolverTurnstile = null;
 window.onTurnstileReclamoOk = (token) => { if (resolverTurnstile) { resolverTurnstile(token); resolverTurnstile = null; } };
+// 🔧 NUEVO: si el widget de Turnstile falla en cargar/renderizar (por
+// ejemplo, el dominio actual no está autorizado para este sitekey en el
+// dashboard de Cloudflare), antes había que esperar los 12 segundos
+// completos del timeout para que el envío del formulario pudiera seguir
+// adelante — daba la sensación de que "no dejaba enviar". El Worker que
+// valida el código de revendedor NUNCA exige este token para nada, así
+// que es seguro continuar de inmediato en vez de esperar.
+window.onTurnstileReclamoError = () => { if (resolverTurnstile) { resolverTurnstile(''); resolverTurnstile = null; } };
 function obtenerTokenTurnstile() {
   return new Promise((resolve) => {
     try {
@@ -318,12 +299,16 @@ function obtenerTokenTurnstile() {
       resolverTurnstile = resolve;
       turnstile.reset('#turnstile-reclamo');
       turnstile.execute('#turnstile-reclamo');
-      setTimeout(() => { if (resolverTurnstile) { resolverTurnstile = null; resolve(''); } }, 12000);
+      setTimeout(() => { if (resolverTurnstile) { resolverTurnstile = null; resolve(''); } }, 8000);
     } catch (e) { resolve(''); }
   });
 }
 
 // ── Validar código contra el worker
+// 🔒 FIX: antes un error de red/servidor devolvía `false`, igual que un
+// código realmente inexistente, mostrando "código no registrado" cuando
+// en realidad no se pudo verificar. Ahora se distingue con un objeto
+// { valido, huboErrorServidor } en vez de un booleano simple.
 async function validarCodigo(codigo, turnstileToken) {
   try {
     const res = await fetch(`${WORKER}/api/validar-codigo-existe`, {
@@ -331,10 +316,10 @@ async function validarCodigo(codigo, turnstileToken) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ codigo: codigo.trim().replace(/\s+/g, ''), turnstileToken })
     });
-    if (!res.ok) return false;
+    if (!res.ok) return { valido: false, huboErrorServidor: true };
     const data = await res.json();
-    return !!(data && data.valido);
-  } catch (e) { return false; }
+    return { valido: !!(data && data.valido), huboErrorServidor: false };
+  } catch (e) { return { valido: false, huboErrorServidor: true }; }
 }
 
 // ── Enviar
@@ -342,19 +327,23 @@ $('form').addEventListener('submit', async (ev) => {
   ev.preventDefault();
   limpiar();
   const v = {
-    codigo_revendedor: $('codigo').value.trim().replace(/\s+/g, ''),
-    numero_pedido: $('pedido').value.trim(),
+    codigoRevendedor: $('codigo').value.trim().replace(/\s+/g, ''),
+    numeroPedido: $('pedido').value.trim(),
     accion: $('accion').value,
     categoria: $('categoria').value,
     producto: [...document.querySelectorAll('.prod-input')].map(i => i.value.trim()).filter(Boolean).join(' | '),
-    cantidad: parseInt($('cantidad').value, 10),
+    // 🔒 FIX: se usa el mismo tope (1–50) que renderProductos() para generar
+    // los campos de nombre por unidad — antes se mandaba el valor crudo del
+    // input, que podía no coincidir con la cantidad real de productos
+    // declarados si alguien ponía más de 50.
+    cantidad: Math.max(1, Math.min(50, parseInt($('cantidad').value, 10) || 1)),
     motivo: $('motivo').value.trim(),
     descripcion: $('descripcion').value.trim(),
-    fecha_recepcion: $('fecha').value,
-    declaracion_jurada: $('declaracion').checked
+    fechaRecepcion: $('fecha').value,
+    declaracionJurada: $('declaracion').checked
   };
-  if (!v.codigo_revendedor) return error('Ingresá tu código de revendedor.');
-  if (!v.numero_pedido) return error('Ingresá el número de pedido.');
+  if (!v.codigoRevendedor) return error('Ingresá tu código de revendedor.');
+  if (!v.numeroPedido) return error('Ingresá el número de pedido.');
   if (!v.accion) return error('Elegí si es un cambio o una devolución.');
   if (!v.categoria) return error('Elegí la categoría del producto.');
   if ([...document.querySelectorAll('.prod-input')].some(i => !i.value.trim())) return error('Completá el nombre exacto de cada unidad.');
@@ -363,29 +352,33 @@ $('form').addEventListener('submit', async (ev) => {
   if (v.motivo.length > 150) return error('El motivo no puede superar los 150 caracteres.');
   if (!v.descripcion) return error('Completá la descripción detallada.');
   if (v.descripcion.length > 1000) return error('La descripción no puede superar los 1.000 caracteres.');
-  if (!v.fecha_recepcion) return error('Indicá la fecha de recepción del pedido.');
-  if (!v.declaracion_jurada) return error('Tenés que aceptar la declaración jurada.');
+  if (!v.fechaRecepcion) return error('Indicá la fecha de recepción del pedido.');
+  if (!v.declaracionJurada) return error('Tenés que aceptar la declaración jurada.');
+  if (archivos.length === 0) return error('Adjuntá al menos una imagen como evidencia.');
 
   const btn = $('btnEnviar');
   btn.disabled = true; btn.textContent = 'Enviando…';
   try {
     const token = await obtenerTokenTurnstile();
-    const ok = await validarCodigo(v.codigo_revendedor, token);
-    if (!ok) { btn.disabled = false; btn.textContent = 'Enviar reclamo'; return error('El código de revendedor no está registrado. Revisalo e intentá de nuevo.'); }
-
-    const evidencias = [];
-    for (const f of archivos) {
-      const ext = (f.name.split('.').pop() || 'jpg').toLowerCase();
-      const path = `${v.codigo_revendedor}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-      const { error: upErr } = await sb.storage.from('evidencias').upload(path, f, { contentType: f.type });
-      if (upErr) throw new Error('No pudimos subir una de las imágenes.');
-      evidencias.push(path);
+    const { valido, huboErrorServidor } = await validarCodigo(v.codigoRevendedor, token);
+    if (!valido) {
+      btn.disabled = false; btn.textContent = 'Enviar reclamo';
+      return error(huboErrorServidor
+        ? 'No pudimos verificar tu código (error de conexión). Probá de nuevo en unos segundos.'
+        : 'El código de revendedor no está registrado. Revisalo e intentá de nuevo.');
     }
 
-    const { data, error: insErr } = await sb.from('reclamos').insert({ ...v, evidencias }).select('numero_reclamo').single();
-    if (insErr) throw new Error('No pudimos registrar el reclamo. Intentá nuevamente.');
+    const imagenes = await Promise.all(archivos.map(archivoABase64));
 
-    $('okNumero').textContent = data.numero_reclamo;
+    const res = await fetch(`${WORKER}/api/crear-reclamo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...v, imagenes })
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || !data.ok) throw new Error((data && data.error) || 'No pudimos registrar el reclamo. Intentá nuevamente.');
+
+    $('okNumero').textContent = String(data.reclamo.id).slice(-8).toUpperCase();
     $('cardForm').classList.add('hidden');
     $('cardOk').classList.remove('hidden');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -394,100 +387,6 @@ $('form').addEventListener('submit', async (ev) => {
     btn.disabled = false; btn.textContent = 'Enviar reclamo';
   }
 });
-
-// ══════════ ADMIN ══════════
-function mostrarAdmin(on) {
-  $('viewAdmin').classList.toggle('hidden', !on);
-  $('viewForm').classList.toggle('hidden', on);
-  window.scrollTo({ top: 0 });
-}
-
-async function chequearSesion() {
-  const { data } = await sb.auth.getSession();
-  if (data.session) { $('adminLogin').classList.add('hidden'); $('adminPanel').classList.remove('hidden'); cargar(); }
-  else { $('adminLogin').classList.remove('hidden'); $('adminPanel').classList.add('hidden'); }
-}
-
-$('btnLogin').addEventListener('click', async () => {
-  const m = $('admMsg'); m.className = 'msg';
-  const { error: err } = await sb.auth.signInWithPassword({ email: $('admEmail').value.trim(), password: $('admPass').value });
-  if (err) { m.className = 'msg err'; m.textContent = 'No pudimos ingresar. Revisá el email y la contraseña.'; return; }
-  chequearSesion();
-});
-$('btnSalir').addEventListener('click', async () => { await sb.auth.signOut(); chequearSesion(); });
-$('btnFiltrar').addEventListener('click', () => cargar());
-
-async function cargar() {
-  const lista = $('lista');
-  lista.innerHTML = '<p class="hint">Cargando reclamos…</p>';
-  let q = sb.from('reclamos').select('*').order('created_at', { ascending: false }).limit(200);
-  if ($('fCodigo').value.trim()) q = q.ilike('codigo_revendedor', `%${$('fCodigo').value.trim()}%`);
-  if ($('fPedido').value.trim()) q = q.ilike('numero_pedido', `%${$('fPedido').value.trim()}%`);
-  if ($('fEstado').value) q = q.eq('estado', $('fEstado').value);
-  const { data, error: err } = await q;
-  if (err) { lista.innerHTML = '<p class="hint">No tenés permisos para ver los reclamos con esta cuenta.</p>'; return; }
-  if (!data.length) { lista.innerHTML = '<p class="hint">No hay reclamos con esos filtros.</p>'; return; }
-  lista.innerHTML = '';
-  for (const r of data) lista.appendChild(await tarjeta(r));
-}
-
-async function tarjeta(r) {
-  const el = document.createElement('div');
-  el.className = 'reclamo';
-  const f = (d) => d ? new Date(d).toLocaleString('es-AR') : '—';
-  el.innerHTML = `
-    <div class="reclamo-head">
-      <div><span class="num">${r.numero_reclamo}</span> <span class="hint">· ${f(r.created_at)}</span></div>
-      <span class="pill ${r.estado.replace(/\s/g, '')}">${r.estado}</span>
-    </div>
-    <div class="dl">
-      <div><span>Revendedor</span>${r.codigo_revendedor}</div>
-      <div><span>Pedido</span>${r.numero_pedido}</div>
-      <div><span>Acción</span>${r.accion}</div>
-      <div><span>Categoría</span>${r.categoria}</div>
-      <div><span>Producto</span>${r.producto}</div>
-      <div><span>Unidades</span>${r.cantidad}</div>
-      <div><span>Recepción</span>${r.fecha_recepcion}</div>
-      <div><span>Resolución</span>${r.fecha_resolucion ? f(r.fecha_resolucion) : '—'}</div>
-    </div>
-    <div style="font-size:13px"><strong>Motivo:</strong> ${escapar(r.motivo)}</div>
-    <div style="font-size:13px;margin-top:4px"><strong>Descripción:</strong> ${escapar(r.descripcion)}</div>
-    <div class="evid"></div>
-    <div class="admin-actions">
-      <select class="sel-estado">${ESTADOS.map(e => `<option ${e === r.estado ? 'selected' : ''}>${e}</option>`).join('')}</select>
-      <input class="obs" placeholder="Observaciones internas" value="${r.observaciones_internas ? escapar(r.observaciones_internas) : ''}">
-      <button class="small-btn">Guardar</button>
-    </div>`;
-
-  if (r.evidencias?.length) {
-    const cont = el.querySelector('.evid');
-    const { data: urls } = await sb.storage.from('evidencias').createSignedUrls(r.evidencias, 3600);
-    (urls || []).forEach(u => {
-      if (!u.signedUrl) return;
-      const img = document.createElement('img');
-      img.src = u.signedUrl;
-      img.onclick = () => window.open(u.signedUrl, '_blank');
-      cont.appendChild(img);
-    });
-  }
-
-  el.querySelector('.small-btn').addEventListener('click', async (e) => {
-    const btn = e.currentTarget;
-    const estado = el.querySelector('.sel-estado').value;
-    const obs = el.querySelector('.obs').value;
-    btn.disabled = true; btn.textContent = 'Guardando…';
-    const patch = { estado, observaciones_internas: obs || null };
-    if (['Aprobado', 'Rechazado', 'Resuelto'].includes(estado) && !r.fecha_resolucion) patch.fecha_resolucion = new Date().toISOString();
-    const { error: err } = await sb.from('reclamos').update(patch).eq('id', r.id);
-    btn.disabled = false; btn.textContent = err ? 'Error' : 'Guardado';
-    if (!err) setTimeout(cargar, 500);
-  });
-  return el;
-}
-
-function escapar(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
-
-if (location.hash === '#admin') { mostrarAdmin(true); chequearSesion(); }
 </script>
 </body>
 </html>
